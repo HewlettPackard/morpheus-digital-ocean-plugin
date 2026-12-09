@@ -374,4 +374,21 @@ class DigitalOceanProvisionProviderSpec extends Specification {
 		resp.privateIp == '192.168.0.10'
 	}
 
+	void "getErrorMessage adds a transient-availability note for a 422 size not available response"() {
+		when:
+		def message = provider.getErrorMessage('422', [message: 'size is not available in this location'])
+
+		then:
+		message.contains('size is not available in this location (error: 422)')
+		message.contains('transient issue on DigitalOcean\'s side')
+	}
+
+	void "getErrorMessage does not add the availability note for unrelated errors"() {
+		when:
+		def message = provider.getErrorMessage('401', [message: 'Unable to authenticate you'])
+
+		then:
+		message == 'Unable to authenticate you (error: 401)'
+	}
+
 }
