@@ -51,6 +51,9 @@ class SizesSync {
 
 	static final SIZE_PREFIX = "digitalocean.size."
 	static final SYNC_LOCK_NAME = "digitalocean.sizes.sync"
+	// DigitalOcean's /v2/sizes response flaps individual regions in and out transiently, so a region is only
+	// dropped from subRegionCodes after being absent from this many consecutive syncs in a row
+	static final MISSING_REGION_HYSTERESIS = 3
 
 	SizesSync(DigitalOceanPlugin plugin, Cloud cloud, DigitalOceanApiService apiService) {
 		this.plugin = plugin
@@ -156,14 +159,48 @@ class SizesSync {
 	}
 
 	/**
-	 * Saves this cloud's own current slug -> region list onto its own configMap.
+	 * Saves this cloud's own current slug -> region list onto its own configMap, applying hysteresis so a
+	 * region is only removed once it has been absent from the live response for MISSING_REGION_HYSTERESIS
+	 * consecutive syncs, instead of immediately on the first sync that doesn't report it.
 	 */
 	private void saveCloudSizeRegions(ServiceResponse response) {
-		Map<String, List<String>> sizeRegions = [:]
+		Map<String, List<String>> liveSizeRegions = [:]
 		response.data?.each {
-			sizeRegions[it.slug.toString()] = (it.available == false ? [] : (it.regions ?: [])) as List<String>
+			liveSizeRegions[it.slug.toString()] = (it.available == false ? [] : (it.regions ?: [])) as List<String>
 		}
-		cloud.setConfigProperty('doSizeRegions', sizeRegions)
+
+		Map<String, List<String>> previousSizeRegions = cloud.getConfigProperty('doSizeRegions') as Map ?: [:]
+		Map<String, Map<String, Integer>> missCounts = cloud.getConfigProperty('doSizeRegionMissCounts') as Map ?: [:]
+
+		Map<String, List<String>> confirmedSizeRegions = [:]
+		Map<String, Map<String, Integer>> updatedMissCounts = [:]
+
+		Set<String> allSlugs = (liveSizeRegions.keySet() + previousSizeRegions.keySet())
+		allSlugs.each { slug ->
+			List<String> liveRegions = liveSizeRegions[slug] ?: []
+			Set<String> priorRegions = (previousSizeRegions[slug] ?: []) as Set<String>
+			Map slugMissCounts = missCounts[slug] as Map ?: [:]
+			Map<String, Integer> newSlugMissCounts = [:]
+			Set<String> confirmedRegions = new LinkedHashSet<>(liveRegions)
+
+			(priorRegions - liveRegions).each { missingRegion ->
+				int misses = ((slugMissCounts[missingRegion] ?: 0) as Integer) + 1
+				if(misses < MISSING_REGION_HYSTERESIS) {
+					// still within the grace period, keep reporting the region as available
+					confirmedRegions << missingRegion
+					newSlugMissCounts[missingRegion] = misses
+				}
+				// once misses reaches the threshold the region is dropped and its miss count is forgotten
+			}
+
+			confirmedSizeRegions[slug] = confirmedRegions.toList()
+			if(newSlugMissCounts) {
+				updatedMissCounts[slug] = newSlugMissCounts
+			}
+		}
+
+		cloud.setConfigProperty('doSizeRegions', confirmedSizeRegions)
+		cloud.setConfigProperty('doSizeRegionMissCounts', updatedMissCounts)
 		morpheusContext.services.cloud.save(cloud)
 	}
 

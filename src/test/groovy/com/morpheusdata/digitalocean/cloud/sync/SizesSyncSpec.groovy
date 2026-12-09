@@ -162,6 +162,67 @@ class SizesSyncSpec extends Specification {
 		1 * syncCloud.save(service.@cloud)
 	}
 
+	void "saveCloudSizeRegions keeps a region that disappears from the live response until it misses enough consecutive syncs"() {
+		given:
+		MorpheusContext context = Mock(MorpheusContext)
+		MorpheusServices services = Mock(MorpheusServices)
+		MorpheusSynchronousCloudService syncCloud = Mock(MorpheusSynchronousCloudService)
+		context.getServices() >> services
+		services.getCloud() >> syncCloud
+		service.@morpheusContext = context
+		service.@cloud.configMap = [doSizeRegions: ['c-4': ['nyc1', 'blr1']]]
+
+		ServiceResponse response = new ServiceResponse(success: true, data: [
+			[slug: 'c-4', regions: ['blr1'], available: true]
+		])
+
+		when: "nyc1 is missing from the live response for the first time"
+		service.saveCloudSizeRegions(response)
+
+		then: "nyc1 is kept (within the grace period) and its miss count is tracked"
+		service.@cloud.getConfigProperty('doSizeRegions') == ['c-4': ['blr1', 'nyc1']]
+		service.@cloud.getConfigProperty('doSizeRegionMissCounts') == ['c-4': ['nyc1': 1]]
+
+		when: "nyc1 is missing again"
+		service.saveCloudSizeRegions(response)
+
+		then: "nyc1 is still kept, miss count increments"
+		service.@cloud.getConfigProperty('doSizeRegions') == ['c-4': ['blr1', 'nyc1']]
+		service.@cloud.getConfigProperty('doSizeRegionMissCounts') == ['c-4': ['nyc1': 2]]
+
+		when: "nyc1 is missing a third consecutive time, reaching the hysteresis threshold"
+		service.saveCloudSizeRegions(response)
+
+		then: "nyc1 is finally dropped"
+		service.@cloud.getConfigProperty('doSizeRegions') == ['c-4': ['blr1']]
+		service.@cloud.getConfigProperty('doSizeRegionMissCounts') == [:]
+	}
+
+	void "saveCloudSizeRegions resets the miss count once a region reappears"() {
+		given:
+		MorpheusContext context = Mock(MorpheusContext)
+		MorpheusServices services = Mock(MorpheusServices)
+		MorpheusSynchronousCloudService syncCloud = Mock(MorpheusSynchronousCloudService)
+		context.getServices() >> services
+		services.getCloud() >> syncCloud
+		service.@morpheusContext = context
+		service.@cloud.configMap = [
+			doSizeRegions: ['c-4': ['nyc1', 'blr1']],
+			doSizeRegionMissCounts: ['c-4': ['nyc1': 2]]
+		]
+
+		ServiceResponse response = new ServiceResponse(success: true, data: [
+			[slug: 'c-4', regions: ['nyc1', 'blr1'], available: true]
+		])
+
+		when:
+		service.saveCloudSizeRegions(response)
+
+		then:
+		service.@cloud.getConfigProperty('doSizeRegions') == ['c-4': ['nyc1', 'blr1']]
+		service.@cloud.getConfigProperty('doSizeRegionMissCounts') == [:]
+	}
+
 	void "aggregateSubRegionCodesBySlug unions every enabled DigitalOcean cloud's already-saved region data without calling any cloud's API"() {
 		given:
 		MorpheusContext context = Mock(MorpheusContext)

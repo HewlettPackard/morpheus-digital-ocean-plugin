@@ -966,6 +966,9 @@ class DigitalOceanProvisionProvider extends AbstractProvisionProvider implements
 			if(errorCode) {
 				rtn += " (error: $errorCode)"
 			}
+			if(isSizeUnavailableError(errorCode, responseBody.message as String)) {
+				rtn += ". DigitalOcean is reporting this plan as unavailable in this region; this can be a transient issue on DigitalOcean's side -- try again shortly or select a different plan."
+			}
 		} else if(errorCode) {
 			rtn = "API error: $errorCode"
 		} else {
@@ -973,6 +976,12 @@ class DigitalOceanProvisionProvider extends AbstractProvisionProvider implements
 		}
 
 		return rtn
+	}
+
+	// DigitalOcean's /v2/sizes availability data can be stale relative to what droplet creation actually
+	// allows, so a 422 "not available" response can happen even for a plan Morpheus shows as available
+	protected Boolean isSizeUnavailableError(String errorCode, String message) {
+		return errorCode == '422' && message?.toLowerCase()?.contains('not available')
 	}
 
 	private Map<String, ComputeServerType> getAllComputeServerTypes(Long cloudId) {
